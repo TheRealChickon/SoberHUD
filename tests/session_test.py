@@ -548,6 +548,16 @@ class KeeperTests(unittest.TestCase):
             self.assertEqual([x.args[1] for x in launch.call_args_list],[True,False,False,False,False])
             self.assertIn(call('blocked'),send.call_args_list)
             self.assertGreaterEqual(t[0],8+16+32+64)
+    def test_manual_launch_during_offline_wait(self):
+        from unittest.mock import call
+        k=Keeper('1'*24);k.game=Game(123,456,job)
+        with (patch.object(k,'send',side_effect=['missing','missing','new 77','stopped']) as send,
+              patch('rejoin.running',return_value=set()),patch('time.sleep'),
+              patch.object(k,'network_ready',return_value=False) as probe,patch('rejoin.launch') as launch):
+            with self.assertRaises(Finished):k.recover()
+            self.assertEqual(send.call_args_list,[call('waiting'),call('offline'),call('offline'),call('changed')])
+            self.assertEqual(probe.call_count,1)
+            launch.assert_not_called()
     def test_network_restored_during_probe(self):
         from unittest.mock import Mock,call
         # A slow probe is no longer authority to click if Sober got back

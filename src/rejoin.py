@@ -315,8 +315,9 @@ class Keeper:
             self.current = None
         self.closing = False
         same_server = not self.skip_instance
+        waiting = "waiting"
         while True:
-            status = self.send("waiting")
+            status = self.send(waiting)
             if status != "missing":
                 self.done("changed")
             if time.monotonic() < self.next_try:
@@ -333,9 +334,12 @@ class Keeper:
                 else:
                     self.done("blocked")
             if not self.network_ready():
-                self.send("offline")
+                # Preserve the reason for the entire backoff. Continue
+                # checking for a manual Sober launch on every heartbeat.
+                waiting = "offline"
                 self.next_try = time.monotonic() + 15
                 continue
+            waiting = "waiting"
             if self.failures >= 5:
                 self.done("blocked")
             if self.instances():
