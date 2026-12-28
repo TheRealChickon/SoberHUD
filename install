@@ -15,7 +15,7 @@ done
 if ((${#missing[@]})); then sudo pacman -S --needed "${missing[@]}"; fi
 flatpak info org.vinegarhq.Sober >/dev/null || { echo 'Install Sober from Flathub first.'; exit 1; }
 base="$HOME/.local/share/sober-hud"
-mkdir -p "$base/source"
+mkdir -p "$base"
 exec 8>"$XDG_RUNTIME_DIR/sober-hud-build.lock"
 flock -n 8 || { echo 'An installation is already running'; exit 1; }
 python3 -B update.py install

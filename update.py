@@ -74,8 +74,11 @@ def deploy(src, rev, old, install=False):
         if not install and HOOK not in CONFIG.read_text().splitlines():
             raise RuntimeError("HUD disabled during update")
         added = False
+        backups = {}
         if install:
             for name in ("loader.lua","start","uninstall"):
+                if (BASE/name).exists():
+                    backups[name] = (BASE/name).read_bytes()
                 tmp = BASE/(name+".new")
                 shutil.copy2(src/name,tmp)
                 tmp.replace(BASE/name)
@@ -92,6 +95,8 @@ def deploy(src, rev, old, install=False):
                 switch(old)
             else:
                 LINK.unlink()
+            for name, data in backups.items():
+                (BASE/name).write_bytes(data)
             if added:
                 CONFIG.write_text(CONFIG.read_text().replace("\n"+HOOK+"\n",""))
             run("hyprctl","reload")
@@ -117,7 +122,8 @@ def main():
         return
     if not old or HOOK not in CONFIG.read_text().splitlines():
         return
-    launch(old)
+    if (old/"version").read_text().strip()==run("hyprctl","repl","return hl.version()"):
+        launch(old)
     if busy():
         print("Active session, deferring until next login")
         return

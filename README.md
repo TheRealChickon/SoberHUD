@@ -4,7 +4,7 @@ A fullscreen overlay for Sober on CachyOS with Hyprland Lua. Tested on Hyprland 
 
 ## Install
 
-Open a terminal in Hyprland as your regular user. Install Sober from Flathub first.
+Close Sober and open a terminal in Hyprland as your regular user. Install Sober from Flathub first.
 
 ```bash
 d=$(mktemp -d) && git clone -q --depth 1 https://github.com/TheRealChickon/SoberHUD.git "$d" && bash "$d/install"
@@ -23,7 +23,11 @@ Join a game. **Anti-AFK** and **Auto Rejoin** start enabled. Click either to cha
 
 The helper reads Sober session events locally and requests public names from Roblox using numeric place and user IDs. If a lookup fails it shows IDs. Your username is visible on the overlay, including in screen shares. Game frames are processed locally in memory. No telemetry, passwords, cookies or uploaded screenshots.
 
-Settings and source live in `~/.local/share/sober-hud`, outside the Flatpak. At login the launcher attempts a rebuild from the installed source when Hyprland changes version. Future API or Sober log changes may require code updates. Rerun the install command to update the source. It keeps your settings. Check `~/.local/share/sober-hud/build.log` after a failed automatic rebuild.
+Settings live in `~/.local/share/sober-hud/settings`, outside the Flatpak and the release directories. If you installed a version without automatic updates, run the install command above once more.
+
+At each Hyprland login the launcher checks the public `main` branch of `TheRealChickon/SoberHUD`. Installing enables automatic execution of future code from this repository as your user, including native compositor plugins. No administrator access is requested for automatic updates. The launcher skips the update when Sober or recovery is active. It also checks again before switching releases. A Hyprland version change triggers a rebuild from the installed source first.
+
+The updater downloads a changed commit, builds and tests it separately, then checks the controller and Quickshell IPC after activation. A failed download or build leaves the current release selected. A failed startup check switches back to the previous release. These checks cannot detect every later gameplay problem or recover from a compositor crash. See `~/.local/share/sober-hud/update.log` for the latest login check. Future Hyprland or Sober changes may require code updates.
 
 ## Disable
 
