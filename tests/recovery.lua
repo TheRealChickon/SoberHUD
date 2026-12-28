@@ -61,4 +61,9 @@ local unreserved=false
 r.rule={set_enabled=function(_,on)unreserved=not on end}
 windows={};current=nil
 assert(send("release")=="missing" and unreserved and not r.rule)
+windows={original}
+r.rule={set_enabled=function()end}
+assert(send("attachlost")=="live 20" and r.recovery=="waiting" and not r.waiting and not r.rule)
+current=original
+assert(send("online")=="live 20" and r.recovery=="ready")
 print("PASS original-window remap, replacement refusal, lock-aware recovery, chat and session lock guards")

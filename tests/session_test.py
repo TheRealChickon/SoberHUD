@@ -354,7 +354,7 @@ class KeeperTests(unittest.TestCase):
         game=Game(123,456,job)
         def fake(cmd,**kwargs):
             self.assertEqual(cmd[:3],['/usr/bin/flatpak','run','--no-documents-portal'])
-            self.assertEqual(cmd[-2:],['org.vinegarhq.Sober',game.uri()])
+            self.assertEqual(cmd[-3:],['org.vinegarhq.Sober','--',game.uri()])
             fd,=kwargs['pass_fds']
             self.assertIn(f'--instance-id-fd={fd}',cmd)
             self.assertTrue(kwargs['start_new_session'])
@@ -439,6 +439,25 @@ class KeeperTests(unittest.TestCase):
                 self.assertEqual(log.read.call_count,1 if applied else 2)
                 self.assertIs(k.current,log)
                 launch.assert_not_called()
+
+    def test_replacement_redirected_to_lobby_then_lost_before_first_poll(self):
+        from unittest.mock import Mock,call
+        k=Keeper('1'*24)
+        k.game=Game(987,456,job,321)
+        k.child=Mock()
+        k.child.poll.return_value=None
+        log=Mock(process=Process(42,123,'11'))
+        s=Stream()
+        for line in join(place=123,universe=321)+[reason(277)]:s.feed(line)
+        log.read.return_value=s
+        with (patch.object(k,'send',side_effect=['new 42','new 42','live 42']) as send,
+              patch('rejoin.sober_process',side_effect=[None,log.process]),
+              patch('rejoin.Log',return_value=log),patch('time.sleep')):
+            self.assertTrue(k.await_load('11'))
+            self.assertEqual(send.call_args_list,[call('launching'),call('launching'),call('attachlost',42)])
+            self.assertIs(k.current,log)
+            self.assertEqual(k.game.place,123)
+            self.assertFalse(s.connected)
 
     def test_slow_network_and_cancellation(self):
         # A long DNS lookup shouldn't abandon the lease or allow a

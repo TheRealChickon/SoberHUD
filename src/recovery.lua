@@ -213,11 +213,11 @@ function M.pulse(r,op,pid,env)
         hl.dispatch(hl.dsp.window.close({window="address:"..candidate.address}))
         return "closing"
     end
-    if op=="attach" and count==1 and r.waiting and r.rule and candidate.pid==pid then
+    if (op=="attach" or op=="attachlost") and count==1 and r.waiting and r.rule and candidate.pid==pid then
         shape(r,candidate)
         M.unreserve(r)
         r.rejoins=(r.rejoins or 0)+1
-        r.recovery="ready"
+        r.recovery=op=="attach" and "ready" or "waiting"
         r.closing=nil
         r.promptUntil,r.promptSent,r.dialog=nil,nil,nil
         env.resume(candidate)

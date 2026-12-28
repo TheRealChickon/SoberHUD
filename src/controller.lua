@@ -143,7 +143,10 @@ local controls={find=find,valid=valid,stop=stop,park=park,resume=startWorker,pau
 function soberKeepPulse(lease,op,pid)
     if not run or not lease or lease~=run.lease then return "off" end
     if not rejoin then
-        if op=="reserve" or op=="retire" or op=="attach" then stop("window");return "stopped" end
+        if op=="reserve" or op=="retire" or op=="attach" or op=="attachlost" then
+            stop("window")
+            return "stopped"
+        end
         if op=="check" or op=="close" or op=="retry" then return "paused" end
     end
     local result=recovery.pulse(run,op,pid,controls)
@@ -153,7 +156,7 @@ function soberKeepPulse(lease,op,pid)
             if w then startWorker(w) end
         end
         if run and ready() then afkStart() end
-    elseif run and (op=="waiting" or op=="offline" or op=="retry" or op=="disconnected") then
+    elseif run and (op=="waiting" or op=="offline" or op=="retry" or op=="disconnected" or op=="attachlost") then
         afkStop()
     end
     return result

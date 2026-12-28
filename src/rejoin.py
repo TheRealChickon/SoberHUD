@@ -75,7 +75,7 @@ def launch(game: Game, same_server):
             # portal mount would otherwise abort the launch in bubblewrap.
             child = subprocess.Popen(
                 ["/usr/bin/flatpak", "run", "--no-documents-portal",
-                 f"--instance-id-fd={write_fd}", APP, game.uri(same_server)],
+                 f"--instance-id-fd={write_fd}", APP, "--", game.uri(same_server)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 pass_fds=(write_fd,), start_new_session=True, env=env, cwd=Path.home())
         finally:
@@ -422,11 +422,14 @@ class Keeper:
                             if self.child.poll() is not None:
                                 return False
                         self.done("blocked")
-                    if state.connected:
+                    # A second outage can occur between a successful load
+                    # and our first poll. Keep watching that verified client
+                    # without arming input on its disconnect dialog.
+                    if state.game and not state.pending:
                         if not self.game.same_experience(state.game):
                             self.done("changed")
                         try:
-                            result = self.send("attach", pid)
+                            result = self.send("attach" if state.connected else "attachlost", pid)
                         except OSError:
                             # The compositor can apply the attach before
                             # the acknowledgement times out. Reconcile
@@ -441,7 +444,7 @@ class Keeper:
                         if result != f"live {pid}":
                             self.done("changed")
                         self.current, self.game = log, state.game
-                        self.skip_instance = False
+                        self.skip_instance = state.server_closed
                         self.decision = Decision()
                         self.good_since = time.monotonic()
                         return True
