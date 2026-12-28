@@ -306,6 +306,11 @@ int lockMode(lua_State* L) {
     return result(L, t.wantsRelative() ? "relative" : "absolute", d.relative.count);
 }
 
+int sessionLocked(lua_State* L) {
+    lua_pushboolean(L, g_pSessionLockManager->clientLocked() || g_pSessionLockManager->isSessionLocked());
+    return 1;
+}
+
 int stop(lua_State* L) {
     watch = {};
     return result(L, "off");
@@ -322,6 +327,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE h) {
         !HyprlandAPI::addLuaFunction(h, "sober_afk", "poll", poll) ||
         !HyprlandAPI::addLuaFunction(h, "sober_afk", "complete", complete) ||
         !HyprlandAPI::addLuaFunction(h, "sober_afk", "lock_mode", lockMode) ||
+        !HyprlandAPI::addLuaFunction(h, "sober_afk", "session_locked", sessionLocked) ||
         !HyprlandAPI::addLuaFunction(h, "sober_afk", "stop", stop))
         throw std::runtime_error("Sober anti-AFK: cannot register Lua functions");
     return {"sober-afk", "Sober absolute and locked motion", "local", "3.1"};

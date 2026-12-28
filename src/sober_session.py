@@ -15,7 +15,7 @@ ID = r"[1-9][0-9]{0,18}"
 JOB = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
 EVENT = re.compile(r"^info: Roblox: [0-9T.:Z-]{20,30},[0-9.]+,[a-fA-F0-9]+,[0-9]+(?:,[A-Za-z]+)? \[([DF]*Log::[A-Za-z0-9_]+)\] (.*)$")
 JOIN = re.compile(rf"^! Joining game '({JOB})' place ({ID}) at ")
-ACCOUNT = re.compile(rf"^Report game_join_loadtime: .{{0,1500}}?\bplaceid:({ID}), userid:({ID})\b")
+ACCOUNT = re.compile(rf"^Report game_join_loadtime: .{{0,1500}}?\bplaceid:({ID}), userid:({ID})\b(?:, universeid:({ID})\b)?")
 LOADED = re.compile(rf"^debug: rbx\.jni: onGameLoaded\(\) SessionReporterState_GameLoaded placeId:({ID})\b")
 # Drop all but transport failures. Account changes, kicks, restrictions,
 # moderator removals and intentional exits must never trigger a retry.
@@ -33,6 +33,16 @@ class Game:
     place: int
     user: int
     job: str
+    universe: int = 0
+
+    def same_experience(self, other: Game) -> bool:
+        # A match and its lobby can have different place IDs. Require
+        # explicit evidence from both game loads before following a move.
+        if self.user != other.user:
+            return False
+        if self.universe and other.universe:
+            return self.universe == other.universe
+        return self.place == other.place
 
     def uri(self, same_server=True):
         if not (re.fullmatch(ID, str(self.place)) and re.fullmatch(ID, str(self.user))
@@ -82,7 +92,7 @@ class Stream:
 
     def __init__(self):
         self.game: Game | None = None
-        self.place = self.user = 0
+        self.place = self.user = self.universe = 0
         self.job = ""
         self.accepted = False
         self.pending = False
@@ -92,6 +102,7 @@ class Stream:
         self.lost = 0
         self.server_closed = False
         self.sequence = 0
+        self.attempt = 0
 
     @property
     def connected(self):
@@ -121,7 +132,7 @@ class Stream:
         if load:
             if (self.pending and self.place == int(load[1]) and self.user and self.job
                     and self.accepted and not self.blocked and not self.ended):
-                self.game = Game(self.place, self.user, self.job)
+                self.game = Game(self.place, self.user, self.job, self.universe)
                 self.sequence += 1
                 self.lost = 0
                 self.server_closed = False
@@ -134,14 +145,21 @@ class Stream:
         if tag == "FLog::Output":
             match = JOIN.match(msg)
             if match:
+                self.attempt += 1
                 self.job, self.place = match[1].lower(), int(match[2])
-                self.pending, self.accepted, self.user = True, False, 0
+                self.pending, self.accepted, self.user, self.universe = True, False, 0, 0
                 self.lost = 0
                 self.ended = self.blocked = self.server_closed = self.fatal = False
         elif tag == "FLog::GameJoinLoadTime" and self.pending:
             match = ACCOUNT.match(msg)
             if match and int(match[1]) == self.place:
                 self.user = int(match[2])
+                self.universe = int(match[3] or 0)
+                if self.game and (self.user != self.game.user or
+                                  (self.universe and self.game.universe and self.universe != self.game.universe)):
+                    # A crash while changing accounts or experiences must
+                    # not send the new player back to the old session.
+                    self.game = None
         elif tag in ("DFLog::NetworkClient", "FLog::Network", "FLog::NetworkClient"):
             # Server rejection is distinct from a login, kick, or account error.
             message = msg.lower().removeprefix("client has been disconnected with reason: ").strip()

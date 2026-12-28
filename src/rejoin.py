@@ -71,8 +71,11 @@ def launch(game: Game, same_server):
     )}
     try:
         try:
+            # A Roblox URI needs no local file grants. A stale document
+            # portal mount would otherwise abort the launch in bubblewrap.
             child = subprocess.Popen(
-                ["/usr/bin/flatpak", "run", f"--instance-id-fd={write_fd}", APP, game.uri(same_server)],
+                ["/usr/bin/flatpak", "run", "--no-documents-portal",
+                 f"--instance-id-fd={write_fd}", APP, game.uri(same_server)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 pass_fds=(write_fd,), start_new_session=True, env=env, cwd=Path.home())
         finally:
@@ -96,6 +99,7 @@ class Decision:
     def __init__(self):
         self.loss_since = self.gone_since = None
         self.lost_seq = -1
+        self.lost_attempt = -1
         self.prompt_at = None
         self.probe_at = 0
 
@@ -110,13 +114,16 @@ class Decision:
         if not state.lost and not state.fatal:
             self.loss_since = None
             return "online" if state.connected else "wait"
-        if self.loss_since is None or self.lost_seq != state.sequence:
+        if (self.loss_since is None or self.lost_seq != state.sequence
+                or self.lost_attempt != state.attempt):
             self.loss_since, self.lost_seq = now, state.sequence
+            self.lost_attempt = state.attempt
             self.prompt_at, self.probe_at = None, 0
         if (state.lost == 277 and not state.pending and not state.fatal
                 and self.prompt_at is None and now - self.loss_since >= 5):
             return "prompt" if now >= self.probe_at else "wait"
-        return "close" if now - (self.prompt_at or self.loss_since) >= 24 else "wait"
+        since = self.loss_since if self.prompt_at is None else self.prompt_at
+        return "close" if now - since >= 24 else "wait"
 
 
 class Keeper:
@@ -130,12 +137,14 @@ class Keeper:
         self.next_try = 0
         self.good_since = 0
         self.closing = False
+        self.closing_attempt = None
         self.decision = Decision()
 
     def send(self, action="poll", pid=0):
         # A compositor frame stall during a read or a heartbeat is not a
         # cancellation. Never blindly replay a launch, close or click.
-        if action not in {"poll", "online", "waiting", "offline", "launching", "standby"}:
+        if action not in {"poll", "online", "waiting", "offline", "launching", "standby",
+                          "disconnected", "closing"}:
             return rpc(self.lease, action, pid)
         for delay in (.25, .5, 1, 2):
             try:
@@ -174,9 +183,10 @@ class Keeper:
         # A window can precede a game by minutes. Never run a detector or
         # attempt recovery for a launcher, login screen or deliberate leave.
         for _ in range(60):
-            pid = match(self.send(), "live")
+            status = self.send()
+            pid = match(status, "live")
             if not pid:
-                raise Finished
+                self.done("changed")
             proc = sober_process(pid)
             if not proc:
                 time.sleep(2)
@@ -191,7 +201,8 @@ class Keeper:
                     state = log.read()
                     if (state.game and not (state.ended or state.blocked) and
                             (state.connected or state.lost or state.fatal)):
-                        if self.send("online", pid) == f"live {pid}":
+                        op = "online" if state.connected else "disconnected"
+                        if self.send(op, pid) == f"live {pid}":
                             self.current, self.game = log, state.game
                             self.good_since = time.monotonic()
                             return
@@ -218,16 +229,23 @@ class Keeper:
         state = log.read()
         if self.child is not None:
             self.child.poll()
-        if state.game and (state.game.user, state.game.place) != (self.game.user, self.game.place):
-            self.done("changed")
-        if state.connected:
+        if state.game and state.game != self.game:
+            if self.closing or not self.game.same_experience(state.game):
+                self.done("changed")
+            # Log.read can consume a teleport and the next disconnect or
+            # crash in one pass. Always select the last completed load.
             self.game = state.game
             self.skip_instance = False
-        elif state.server_closed:
+        if state.connected:
+            self.skip_instance = False
+        elif state.server_closed and not state.pending:
             self.skip_instance = True
         now = time.monotonic()
         if self.closing:
             # After our own addressed close, a normal leave is expected.
+            if (state.blocked or self.closing_attempt != state.attempt
+                    or (state.pending and state.user and state.user != self.game.user)):
+                self.done("changed")
             if alive:
                 if now - self.closing > 30:
                     self.done("blocked")
@@ -235,7 +253,7 @@ class Keeper:
             if now - self.closing < 3:
                 return
             return self.recover()
-        if not alive and status == f"live {pid}":
+        if status == "many" or (not alive and status == f"live {pid}"):
             # A missing /proc or Flatpak read alone is insufficient proof
             # of exit while the exact same mapped client is still present.
             self.decision.gone_since = None
@@ -256,25 +274,38 @@ class Keeper:
             self.send("waiting")
         elif decision == "prompt":
             self.decision.probe_at = now + 12
-            if (status == f"live {pid}" and self.network_ready() and running() == {log.process.instance}
+            if (status == f"live {pid}" and self.send("check", pid) == status
+                    and self.network_ready() and running() == {log.process.instance}
                     and sober_process(pid) == log.process
                     and log.read().lost == 277 and state.game == self.game
-                    and state.sequence == self.decision.lost_seq and not state.pending
-                    and not state.ended and not state.blocked
-                    and self.send("retry", pid) == "checking"):
-                self.decision.prompt_at = time.monotonic()
+                    and state.sequence == self.decision.lost_seq and state.attempt == self.decision.lost_attempt
+                    and not state.pending
+                    and not state.ended and not state.blocked and not state.fatal):
+                result = self.send("retry", pid)
+                if result == "checking":
+                    self.decision.prompt_at = time.monotonic()
+                elif result == "grace":
+                    # The standalone controller has no dialog clicker.
+                    self.decision.prompt_at = self.decision.loss_since
         elif decision == "close":
             if now < self.decision.probe_at:
                 return
             self.decision.probe_at = now + 12
             # Never close a different game or an ambiguous/missing window.
-            if status != f"live {pid}" or not self.network_ready():
+            if status != f"live {pid}" or self.send("check", pid) != status or not self.network_ready():
                 return
             if (running() != {log.process.instance} or sober_process(pid) != log.process
                     or self.decision.observe(log.read(), True, time.monotonic()) != "close"):
                 return
-            if self.send("close", pid) == "closing":
+            try:
+                result = self.send("close", pid)
+            except OSError:
+                # The close may have landed just before a socket timeout.
+                # Ask the controller whether it parked this exact window.
+                result = self.send("closing", pid)
+            if result == "closing":
                 self.closing = time.monotonic()
+                self.closing_attempt = state.attempt
         elif decision == "rejoin":
             self.recover()
 
@@ -307,7 +338,13 @@ class Keeper:
                 continue
             if self.failures >= 5:
                 self.done("blocked")
-            if self.instances() or self.send("reserve") != "reserved":
+            if self.instances():
+                self.done("changed")
+            reserved = self.send("reserve")
+            if reserved == "paused":
+                self.next_try = time.monotonic() + 15
+                continue
+            if reserved != "reserved":
                 self.done("changed")
             # This is the only launch point. The client must be gone and the
             # same arming lease must still be held after all slow checks.
@@ -318,6 +355,10 @@ class Keeper:
                 self.done("blocked")
             if self.await_load(instance):
                 return
+            # Do not impose a background window rule on a manual launch
+            # while we are backing off or waiting for the network.
+            if self.send("release") != "missing":
+                self.done("changed")
             self.next_try = time.monotonic() + min(120, 8 * 2 ** (self.failures - 1))
 
     def await_load(self, instance):
@@ -337,7 +378,12 @@ class Keeper:
                     if not pid:
                         self.done("changed")
                     proc = sober_process(pid)
-                    if proc is None or proc.instance != instance:
+                    if proc is None:
+                        # The window can precede Flatpak's instance info.
+                        # Wait without attaching or acting on an unknown PID.
+                        time.sleep(1)
+                        continue
+                    if proc.instance != instance:
                         self.done("changed")
                     if log is None:
                         try:
@@ -355,7 +401,20 @@ class Keeper:
                         # dismiss a login, a moderation error, or another user launch.
                         if (state.user and state.user != self.game.user) or (state.place and state.place != self.game.place):
                             self.done("changed")
-                        if running() != {instance} or self.send("retire", pid) != "closing":
+                        if running() != {instance} or sober_process(pid) != proc:
+                            self.done("changed")
+                        latest = log.read()
+                        if latest.ended or latest.blocked:
+                            self.done()
+                        if (not latest.server_closed or latest.game or
+                                (latest.user and latest.user != self.game.user) or
+                                (latest.place and latest.place != self.game.place)):
+                            continue
+                        result = self.send("retire", pid)
+                        if result == "paused":
+                            time.sleep(1)
+                            continue
+                        if result != "closing":
                             self.done("blocked")
                         for _ in range(10):
                             time.sleep(1)
@@ -364,7 +423,7 @@ class Keeper:
                                 return False
                         self.done("blocked")
                     if state.connected:
-                        if (state.game.user, state.game.place) != (self.game.user, self.game.place):
+                        if not self.game.same_experience(state.game):
                             self.done("changed")
                         try:
                             result = self.send("attach", pid)
@@ -376,9 +435,13 @@ class Keeper:
                             if result == f"new {pid}":
                                 time.sleep(1)
                                 continue
+                        if result == "paused":
+                            time.sleep(1)
+                            continue
                         if result != f"live {pid}":
                             self.done("changed")
                         self.current, self.game = log, state.game
+                        self.skip_instance = False
                         self.decision = Decision()
                         self.good_since = time.monotonic()
                         return True

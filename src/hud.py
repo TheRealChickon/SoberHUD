@@ -68,7 +68,9 @@ def main(address,pid,w,h,width):
         try:
             if log is None: log=Log(proc)
             state=log.read()
-            game=state.game if state.connected else None
+            # Keep Stop available on a verified disconnect. A real leave,
+            # block or account change clears the session in the parser.
+            game=state.game
         except (OSError,ValueError):
             game=None
         now=time.monotonic()
@@ -82,8 +84,9 @@ def main(address,pid,w,h,width):
         name=label(title,game.place,f'Place {game.place}') if game else ''
         user=label(username,game.user,f'User {game.user}') if game else ''
         try:
-            flags=read('hyprctl','repl',f'return soberHud("{address}","{action}")').split()
-            if len(flags)!=2 or not all(i in ('On','Off','Waiting','Stopped') for i in flags): flags=['?','?']
+            if not game: action='read'
+            flags=read('hyprctl','repl',f'return soberHud("{address}","{action}",{pid})').split()
+            if len(flags)!=2 or not all(i in ('On','Off','Waiting','Stopped','Paused') for i in flags): flags=['?','?']
         except (OSError,subprocess.SubprocessError): flags=['?','?']
         if game and now>=next_scan and len(spots)>1:
             next_scan=now+3.5

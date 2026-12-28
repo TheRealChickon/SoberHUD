@@ -138,12 +138,13 @@ local function startWorker(w)
     recovery.remember(run,w)
     recovery.save(run)
 end
-local controls={find=find,valid=valid,stop=stop,park=park,resume=startWorker,pause=pauseInput,ready=ready,now=nowMs}
+local controls={find=find,valid=valid,stop=stop,park=park,resume=startWorker,pause=pauseInput,ready=ready,now=nowMs,
+    canPrompt=false}
 function soberKeepPulse(lease,op,pid)
     if not run or not lease or lease~=run.lease then return "off" end
     if not rejoin then
-        if op=="reserve" then stop("window");return "stopped" end
-        if op=="close" or op=="retry" then return "paused" end
+        if op=="reserve" or op=="retire" or op=="attach" then stop("window");return "stopped" end
+        if op=="check" or op=="close" or op=="retry" then return "paused" end
     end
     local result=recovery.pulse(run,op,pid,controls)
     if run and (op=="online" or op=="attach") and result=="live "..run.pid and run.recovery=="ready" then
@@ -152,7 +153,7 @@ function soberKeepPulse(lease,op,pid)
             if w then startWorker(w) end
         end
         if run and ready() then afkStart() end
-    elseif run and (op=="waiting" or op=="offline" or op=="retry") then
+    elseif run and (op=="waiting" or op=="offline" or op=="retry" or op=="disconnected") then
         afkStop()
     end
     return result
@@ -225,29 +226,35 @@ requestScan=function()
     end,{type="oneshot",timeout=550})
 end
 -- Intent is persisted separately from actual verified runtime status.
-function soberHud(address,action)
+function soberHud(address,action,pid)
     local w=hl.get_window("address:"..address)
-    if not valid(w) or (run and not same(w)) then return "unavailable" end
+    if not valid(w) or (pid and pid~=w.pid) or (run and not same(w)) then return "unavailable" end
     if action=="afk" or action=="rejoin" then
         local a,b=afk,rejoin
-        if action=="afk" then a=not a else b=not b end
+        if not run and recovery.suppressed(w) then
+            a,b=action=="afk",action=="rejoin"
+        elseif action=="afk" then a=not a else b=not b end
         local f=io.open(prefs..".tmp","w")
         if not f then return "unavailable" end
         local ok=f:write(a and "1 " or "0 ",b and "1" or "0")
         if not f:close() or not ok or not os.rename(prefs..".tmp",prefs) then return "unavailable" end
         afk,rejoin=a,b
         if not run and (afk or rejoin) then start(w) end
-        if not rejoin and run then run.promptUntil=nil;run.dialog=nil end
+        if not rejoin and run then
+            run.promptUntil,run.dialog=nil,nil
+            if run.waiting then stop("window") end
+        end
         if not afk then afkStop() elseif ready() then afkStart() end
     end
     local live=run and run.confirmed and run.recovery=="ready" and not run.waiting
-    local armed=live and soberAfkStatus(address,w.stable_id,w.pid):match("^on ")
+    local mode=live and soberAfkStatus(address,w.stable_id,w.pid):match("^on (%S+)")
     local function state(enabled,active)
         if not enabled then return "Off" end
         if not run then return "Stopped" end
         return active and "On" or "Waiting"
     end
-    return state(afk,armed).." "..state(rejoin,live)
+    local paused=afk and (mode=="chat" or mode=="text" or mode=="retry")
+    return (paused and "Paused" or state(afk,mode)).." "..state(rejoin,live)
 end
 local function typing(paused)
     local w=hl.get_active_window()
@@ -265,7 +272,11 @@ end
 local function deliberateClose()
     local w=hl.get_active_window()
     if not valid(w) then return end
-    if same(w) then stop("close") else recovery.suppress(w,true) end
+    if same(w) then stop("close") else
+        -- A user dismissing the delayed replacement also cancels retries.
+        if run and run.waiting and run.rule then stop("window") end
+        recovery.suppress(w,true)
+    end
 end
 for _,chord in ipairs({"SUPER + Q","ALT + F4"}) do
     closeKeys[#closeKeys+1]=hl.bind(chord,deliberateClose,

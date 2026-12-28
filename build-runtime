@@ -2,10 +2,14 @@
 set -euo pipefail
 stage=${1:?missing staging directory}
 version=$(hyprctl repl 'return hl.version()')
+abi=$(hyprctl version -j | python3 -c 'import json,sys; print(json.load(sys.stdin).get("abiHash",""))')
 [[ "$version" == "$(pkg-config --modversion hyprland)" ]] || { echo 'Hyprland headers differ from the running session. Log out and back in after upgrading.'; exit 1; }
 cd "$stage/source"
 luac -p controller-loader.lua
 make -j2 check
 cp src/{controller.lua,policy.lua,recovery.lua,rejoin.py,sober_session.py,shell.qml,hud.py} build/{edges,rush-input-v3.1.so} anti-afk/build/{afk.lua,afk-v3.1.so} "$stage/"
 printf '%s\n' "$version" > "$stage/version"
+printf '%s\n' "$abi" > "$stage/abi"
+# The recovery and anti-AFK helpers can be shared by an existing controller.
+printf '1\n' > "$stage/controller-api"
 rm -rf build anti-afk/build

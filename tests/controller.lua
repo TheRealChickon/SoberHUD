@@ -8,9 +8,10 @@ hl={plugin={load=function()end,sober_rush={start_hover=function()end,cancel=func
     exec_cmd=function(cmd)lease=cmd:match("watch (%x+)$")end}
 local real=dofile
 local armed=false
+local mode="waiting"
 function dofile(path)
     if path=="src/afk.lua" then
-        function soberAfkStatus()return armed and "on waiting" or "off idle" end
+        function soberAfkStatus()return armed and "on "..mode or "off idle" end
         function soberAfkStart()armed=true;return "on waiting" end
         function soberAfkStop()armed=false end
         return
@@ -25,10 +26,17 @@ local function init()
 end
 init()
 assert(soberHud("0x1","read")=="On On")
+assert(soberHud("0x1","afk",124)=="unavailable" and armed)
+mode="chat"
+assert(soberHud("0x1","read",123)=="Paused On")
+mode="held"
+assert(soberHud("0x1","read",123)=="On On")
+mode="waiting"
 assert(soberHud("0x1","afk")=="Off On" and not armed)
 soberKeepPulse(lease,"online",123)
 assert(not armed)
 assert(soberHud("0x1","rejoin")=="Off Off")
+assert(soberKeepPulse(lease,"check",123)=="paused")
 assert(soberKeepPulse(lease,"retry",123)=="paused")
 assert(soberKeepPulse(lease,"close",123)=="paused")
 assert(soberHud("0x1","afk")=="On Off" and armed)
@@ -36,4 +44,9 @@ armed=false
 init()
 assert(soberHud("0x1","read")=="On Off" and armed)
 assert(soberHud("0x1","rejoin")=="On On")
+assert(soberKeepPulse(lease,"waiting",123)=="live 123" and not armed)
+assert(soberHud("0x1","read")=="Waiting Waiting")
+assert(soberHud("0x1","rejoin")=="Waiting Off")
+assert(soberKeepPulse(lease,"close",123)=="paused")
+assert(soberKeepPulse(lease,"online",123)=="live 123" and armed)
 print("PASS independent toggles, saved preferences, disabled reconnect gate")

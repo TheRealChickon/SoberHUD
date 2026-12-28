@@ -34,6 +34,17 @@ windows={original};current=original
 assert(send("online",99)=="denied" and resumed==0)
 assert(send("online")=="live 20" and resumed==1 and not r.waiting and r.rejoins==2)
 assert(send("online")=="live 20" and resumed==1)
+assert(send("disconnected")=="live 20" and r.recovery=="waiting")
+assert(send("online")=="live 20" and r.recovery=="ready")
+windows={original,alternate}
+assert(send("poll")=="many" and send("close")=="denied" and send("online")=="denied")
+windows={original}
+hl.plugin={sober_afk={session_locked=function()return true end}}
+assert(send("retry")=="paused" and send("close")=="paused" and send("reserve")=="paused")
+hl.plugin.sober_afk.session_locked=function()return false end
+env.canPrompt=false
+assert(send("retry")=="grace" and not r.promptUntil)
+env.canPrompt=true
 for _,reason in ipairs({"chat","locked","pointer","modifier","panel"}) do
     pause=reason
     assert(send("retry")=="paused" and send("close")=="paused")
@@ -42,7 +53,12 @@ assert(closed==0 and parked==0)
 pause="mouse locked"
 assert(send("retry")=="checking" and r.promptUntil==13000 and closed==0)
 assert(send("close")=="closing" and r.closing and r.waiting and closed==1 and parked==1)
+assert(send("closing")=="closing" and send("closing",21)=="denied" and closed==1)
 assert(send("online")=="denied" and resumed==1)
 assert(send("close")=="denied" and closed==1)
 assert(send("changed")=="stopped" and stopped==1)
+local unreserved=false
+r.rule={set_enabled=function(_,on)unreserved=not on end}
+windows={};current=nil
+assert(send("release")=="missing" and unreserved and not r.rule)
 print("PASS original-window remap, replacement refusal, lock-aware recovery, chat and session lock guards")

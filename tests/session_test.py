@@ -15,10 +15,11 @@ prefix='info: Roblox: 2026-12-27T23:59:48.116Z,2.116960,ba4386c0,7,Info '
 def ev(name,msg):
     return prefix+'['+name+'] '+msg
 
-def join(account=456,place=123,j=job):
+def join(account=456,place=123,j=job,universe=0):
+    family=f', universeid:{universe}' if universe else ''
     return [
         ev("FLog::Output",f"! Joining game '{j}' place {place} at 127.0.0.1"),
-        ev("FLog::GameJoinLoadTime",f"Report game_join_loadtime: sid:none, clienttime:0, placeid:{place}, userid:{account}, referer:---"),
+        ev("FLog::GameJoinLoadTime",f"Report game_join_loadtime: sid:none, clienttime:0, placeid:{place}, userid:{account}{family}, referer:---"),
         ev("DFLog::NetworkClient","Connection accepted from 127.0.0.1"),
         f"debug: rbx.jni: onGameLoaded() SessionReporterState_GameLoaded placeId:{place}"]
 def reason(n):
@@ -28,6 +29,22 @@ def connected():
     for line in join(): s.feed(line)
     return s
 class StateTests(unittest.TestCase):
+    def test_account_or_experience_change_invalidates_partial_recovery(self):
+        for account, universe in [(456,234),(765,123),(765,0)]:
+            s=Stream()
+            for line in join(universe=123)+join(account=account,place=987,universe=universe)[:2]:
+                s.feed(line)
+            self.assertTrue(s.pending)
+            self.assertIsNone(s.game)
+            self.assertEqual(Decision().observe(s,False,15),'stop')
+
+    def test_same_experience_requires_verified_identity(self):
+        match=Game(987,456,job,99)
+        self.assertTrue(match.same_experience(Game(123,456,job,99)))
+        self.assertTrue(match.same_experience(Game(987,456,job)))
+        for other in [Game(123,456,job),Game(987,111,job,99),Game(987,456,job,98)]:
+            self.assertFalse(match.same_experience(other))
+
     def test_partial(self):
         for i in range(4):
             s=Stream()
@@ -124,6 +141,15 @@ class StateTests(unittest.TestCase):
         self.assertEqual(d.observe(s,True,6),'wait')
         self.assertEqual(d.observe(s,True,25),'close')
         self.assertEqual(s.game.place,123)
+    def test_new_partial_teleport_starts_a_new_grace_period(self):
+        s=connected(); d=Decision()
+        s.feed(reason(279))
+        self.assertEqual(d.observe(s,True,0),'wait')
+        self.assertEqual(d.observe(s,True,25),'close')
+        s.feed(join(place=987)[0])
+        s.feed(reason(279))
+        self.assertEqual(d.observe(s,True,26),'wait')
+        self.assertEqual(d.observe(s,True,51),'close')
     def test_network_outage(self):
         s=connected()
         d=Decision()
@@ -255,6 +281,90 @@ class StateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Invalid file'):Log(process,Path(tmp))
 
 class KeeperTests(unittest.TestCase):
+    def test_disabled_recovery_does_not_probe(self):
+        from unittest.mock import Mock,call
+        for code in [277,279]:
+            k=Keeper('1'*24); s=connected(); s.feed(reason(code)); k.game=s.game
+            k.current=Mock(process=Process(42,123,'11'))
+            k.current.read.return_value=s
+            k.decision.observe(s,True,0)
+            with (patch.object(k,'send',side_effect=['live 42','paused']) as send,
+                  patch('rejoin.sober_process',return_value=k.current.process),
+                  patch.object(k,'network_ready') as probe,patch('time.monotonic',return_value=31)):
+                k.monitor()
+                self.assertEqual(send.call_args_list,[call(),call('check',42)])
+                probe.assert_not_called()
+
+    def test_teleport_and_disconnect_between_heartbeats(self):
+        from unittest.mock import Mock,call
+        for lost in [0,277]:
+            k=Keeper('1'*24)
+            s=Stream()
+            for line in join(universe=321):s.feed(line)
+            k.game=s.game
+            k.current=Mock(process=Process(42,123,'11'))
+            k.current.read.return_value=s
+            for line in join(place=987,j=job.replace('1','2'),universe=321):s.feed(line)
+            if lost:s.feed(reason(lost))
+            with (patch('rejoin.sober_process',return_value=k.current.process),
+                  patch.object(k,'send',return_value='live 42') as send,
+                  patch('rejoin.launch') as launch):
+                k.monitor()
+                self.assertEqual(k.game,Game(987,456,job.replace('1','2'),321))
+                self.assertIn(call('waiting') if lost else call('online',42),send.call_args_list)
+                self.assertNotIn(call('changed'),send.call_args_list)
+                launch.assert_not_called()
+
+    def test_offline_start_does_not_arm_input(self):
+        from unittest.mock import Mock,call
+        s=connected();s.feed(reason(277))
+        k=Keeper('1'*24)
+        log=Mock(process=Process(42,123,'11'))
+        log.read.return_value=s
+        with (patch.object(k,'send',return_value='live 42') as send,
+              patch('rejoin.sober_process',return_value=log.process),patch('rejoin.Log',return_value=log)):
+            k.initial()
+            self.assertEqual(send.call_args_list,[call(),call('disconnected',42)])
+            self.assertEqual(k.game,s.game)
+
+    def test_grace_period_and_lost_close_acknowledgement(self):
+        from unittest.mock import Mock,call
+        k=Keeper('1'*24); s=connected(); s.feed(reason(277)); k.game=s.game
+        k.current=Mock(process=Process(42,123,'11'))
+        k.current.read.return_value=s
+        replies={'poll':'live 42','retry':'grace','closing':'closing'}
+        def channel(op='poll',pid=0):
+            if op=='close':raise TimeoutError()
+            return replies.get(op,'live 42')
+        k.decision.observe(s,True,0)
+        with (patch.object(k,'send',side_effect=channel) as send,
+              patch('rejoin.sober_process',return_value=k.current.process),
+              patch('rejoin.running',return_value={'11'}),patch.object(k,'network_ready',return_value=True),
+              patch('time.monotonic',side_effect=[6,23,25,25,25,27])):
+            k.monitor(); k.monitor()
+            self.assertNotIn(call('close',42),send.call_args_list)
+            k.monitor(); k.monitor()
+            self.assertEqual(send.call_args_list.count(call('close',42)),1)
+            self.assertEqual(send.call_args_list.count(call('closing',42)),1)
+            self.assertEqual(k.closing,25)
+
+    def test_uri_launch_without_document_portal_or_focus_tokens(self):
+        import os
+        from unittest.mock import Mock
+        game=Game(123,456,job)
+        def fake(cmd,**kwargs):
+            self.assertEqual(cmd[:3],['/usr/bin/flatpak','run','--no-documents-portal'])
+            self.assertEqual(cmd[-2:],['org.vinegarhq.Sober',game.uri()])
+            fd,=kwargs['pass_fds']
+            self.assertIn(f'--instance-id-fd={fd}',cmd)
+            self.assertTrue(kwargs['start_new_session'])
+            for key in tokens:self.assertNotIn(key,kwargs['env'])
+            os.write(fd,b'77')
+            return Mock()
+        tokens={k:'secret' for k in ('XDG_ACTIVATION_TOKEN','DESKTOP_STARTUP_ID','HL_INITIAL_WORKSPACE_TOKEN')}
+        with patch.dict(os.environ,tokens),patch('rejoin.subprocess.Popen',side_effect=fake):
+            self.assertEqual(rejoin.launch(game,True)[1],'77')
+
     def test_wait_for_new_game_after_leave(self):
         from unittest.mock import Mock,call
         proc=Process(42,123,'11')
@@ -508,9 +618,10 @@ class KeeperTests(unittest.TestCase):
     def test_same_server_then_place(self):
         from unittest.mock import Mock
         k=Keeper('1'*24);k.game=Game(123,456,job)
-        with patch.object(k,'send',side_effect=['missing','reserved','missing','reserved']),patch('rejoin.running',return_value=set()),patch('rejoin.reachable',return_value=True),patch('rejoin.launch',return_value=(Mock(),'11')) as launch,patch.object(k,'await_load',side_effect=[False,True]),patch('time.monotonic',side_effect=[0,5,50]):
+        with patch.object(k,'send',side_effect=['missing','reserved','missing','missing','reserved']) as send,patch('rejoin.running',return_value=set()),patch('rejoin.reachable',return_value=True),patch('rejoin.launch',return_value=(Mock(),'11')) as launch,patch.object(k,'await_load',side_effect=[False,True]),patch('time.monotonic',side_effect=[0,5,50]):
             k.recover()
             self.assertEqual([x.args[1] for x in launch.call_args_list],[True,False])
+            self.assertEqual([x.args[0] for x in send.call_args_list],['waiting','reserve','release','waiting','reserve'])
     def test_only_own_game(self):
         from unittest.mock import Mock
         for other_user,other_place,wrong_app,valid in [(True,False,False,False),(False,True,False,False),(False,False,True,False),(False,False,False,True)]:

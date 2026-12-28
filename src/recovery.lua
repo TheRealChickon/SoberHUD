@@ -116,9 +116,10 @@ local function shape(r,w)
     end
     -- Maximizing in front of another active application can evict focus.
     local a=hl.get_active_window()
-    if l.fullscreen==1 and (not a or a.address==w.address or (a.workspace and a.workspace.id~=l.workspace)) then
+    if (l.fullscreen==1 or l.fullscreen==2) and
+       (not a or a.address==w.address or (a.workspace and a.workspace.id~=l.workspace)) then
         hl.dispatch(hl.dsp.window.fullscreen_state({window=sel,action="set",layout_aware=false,
-            internal=1,client=l.client}))
+            internal=l.fullscreen,client=l.client}))
     end
 end
 
@@ -129,9 +130,14 @@ function M.pulse(r,op,pid,env)
     for _,v in ipairs(hl.get_windows()) do
         if env.valid(v) then count=count+1;candidate=v end
     end
-    local status=(w and "live "..w.pid) or (count==0 and "missing") or
+    local status=(count==1 and w and "live "..w.pid) or (count==0 and "missing") or
         (count==1 and "new "..candidate.pid) or "many"
     if op=="poll" then return status end
+    if op=="closing" and r.waiting and r.closing and r.pid==pid then return "closing" end
+    if op=="release" and r.waiting then
+        M.unreserve(r)
+        return status
+    end
     if op=="standby" and not r.confirmed then
         r.recovery="waiting for game"
         return status
@@ -142,7 +148,12 @@ function M.pulse(r,op,pid,env)
         r.recovery="unavailable"
         return "stopped"
     end
-    if op=="online" and w and w.pid==pid then
+    if op=="disconnected" and count==1 and w and w.pid==pid and not r.waiting then
+        r.confirmed=true
+        r.recovery="waiting"
+        return status
+    end
+    if op=="online" and count==1 and w and w.pid==pid then
         if r.waiting then
             -- The original address, stable ID and PID all match again.
             -- Only a fresh online pulse from the same verifier may resume.
@@ -168,13 +179,17 @@ function M.pulse(r,op,pid,env)
         return "stopped"
     end
     if not r.confirmed then return "off" end
-    if op=="retry" and w and w.pid==pid and count==1 and not r.waiting and not r.promptSent then
+    local native=hl.plugin and hl.plugin.sober_afk
+    if native and native.session_locked and native.session_locked() then return "paused" end
+    if op=="check" and count==1 and w and w.pid==pid and not r.waiting then return status end
+    if op=="retry" and w and w.pid==pid and count==1 and not r.waiting then
         local now=env.now()
         local why=env.pause(w)
         if not now or (why and why~="mouse locked") or not env.ready() then return "paused" end
         -- Allow the reconnect grace period to start under Shift Lock.
         -- The input gate still requires an unlocked and verified dialog.
         r.recovery="waiting"
+        if env.canPrompt==false or r.promptSent then return "grace" end
         r.promptUntil=now+12000
         r.dialog=nil
         return "checking"
