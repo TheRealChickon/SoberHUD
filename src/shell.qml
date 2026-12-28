@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 
 ShellRoot {
+    IpcHandler { target: "soberHud"; function healthy(): bool { return true } }
     Timer {
         id: refresh
         interval: 180

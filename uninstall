@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 base="$HOME/.local/share/sober-hud"
-qs -p "$base/runtime/shell.qml" kill 2>/dev/null || true
+qs -p "$(readlink -f "$base/runtime")/shell.qml" kill 2>/dev/null || true
 python3 - <<'PY'
 from pathlib import Path
 p=Path.home()/'.config/hypr/hyprland.lua'

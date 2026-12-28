@@ -18,24 +18,5 @@ base="$HOME/.local/share/sober-hud"
 mkdir -p "$base/source"
 exec 8>"$XDG_RUNTIME_DIR/sober-hud-build.lock"
 flock -n 8 || { echo 'An installation is already running'; exit 1; }
-cp -r src tests anti-afk Makefile build-runtime "$base/source/"
-cp loader.lua start uninstall "$base/"
-old=$(readlink -f "$base/runtime" || true)
-bash "$base/source/build-runtime"
-line='do local p=os.getenv("HOME").."/.local/share/sober-hud/loader.lua"; local f=loadfile(p); if f then f() end end -- sober-hud'
-if ! grep -Fxq "$line" "$conf"; then
-    cp -p "$conf" "$base/hyprland.before"
-    printf '\n%s\n' "$line" >> "$conf"
-fi
-hyprctl reload
-sleep 1
-if [[ -n $(hyprctl configerrors) || $(hyprctl repl 'return type(soberHud)') != function ]]; then
-    hyprctl configerrors
-    bash "$base/uninstall"
-    exit 1
-fi
-if [[ -f "$old/shell.qml" && "$old" != "$(readlink -f "$base/runtime")" ]]; then
-    qs -p "$old/shell.qml" kill >/dev/null 2>&1 || true
-fi
-qs -d --no-duplicate -p "$base/runtime/shell.qml" 8>&-
-echo 'Sober HUD installed. Join a game in Sober.'
+python3 -B update.py install
+echo 'Installed. Sober HUD checks GitHub at Hyprland login.'

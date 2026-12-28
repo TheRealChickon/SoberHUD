@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
 set -eu
+umask 077
 cd "$HOME/.local/share/sober-hud"
 exec 8>"$XDG_RUNTIME_DIR/sober-hud-build.lock"
 flock -n 8 || exit 0
-version=$(hyprctl repl 'return hl.version()')
-if [[ $(cat runtime/version 2>/dev/null) != "$version" ]]; then
-    if ! bash source/build-runtime >build.log 2>&1; then
-        hyprctl notify 0 7000 0xfff0ac70 'Sober HUD rebuild failed. Check ~/.local/share/sober-hud/build.log'
-        exit 1
-    fi
-    hyprctl reload
-fi
-exec 8>&-
-exec /usr/bin/qs --no-duplicate -p "$PWD/runtime/shell.qml"
+exec python3 -B runtime/source/update.py >update.log 2>&1
