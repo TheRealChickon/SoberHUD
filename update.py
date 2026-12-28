@@ -102,7 +102,8 @@ def deploy(src, rev, old, install=False):
             run("hyprctl","reload")
             stop(stage)
             raise
-        stop(old)
+        # The original installer registered Quickshell by the symlink path.
+        stop(LINK if old and not (old/"directory").exists() else old)
         print("Activated",rev)
         for previous in BASE.glob("release.*"):
             if previous not in (stage,old) and (previous/"directory").is_file() and not previous.is_symlink():
