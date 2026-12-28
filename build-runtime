@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$HOME/.local/share/sober-hud"
+version=$(hyprctl repl 'return hl.version()')
+[[ "$version" == "$(pkg-config --modversion hyprland)" ]] || { echo 'Hyprland headers differ from the running session. Log out and back in after upgrading.'; exit 1; }
+stage=$(mktemp -d "$PWD/release.XXXXXXXX")
+trap 'rm -rf "$stage/work"' EXIT
+cp -r source "$stage/work"
+make -C "$stage/work" -j2 check
+cd "$stage/work"
+cp src/{controller.lua,policy.lua,recovery.lua,rejoin.py,sober_session.py,shell.qml,hud.py} build/{edges,rush-input-v3.1.so} anti-afk/build/{afk.lua,afk-v3.1.so} "$stage/"
+printf '%s\n' "$version" > "$stage/version"
+cd "$HOME/.local/share/sober-hud"
+ln -s "$stage" "runtime.new.$$"
+mv -Tf "runtime.new.$$" runtime
